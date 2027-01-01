@@ -21,6 +21,10 @@ on:
         description: "Build number"
         required: true
         default: "1"
+      include_vpn:
+        description: "Include Xray core for VLESS subscriptions"
+        type: boolean
+        default: false
       runner:
         description: "Runner label; it must have the Xcode version from versions.json"
         required: true
@@ -65,6 +69,19 @@ jobs:
           sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/hostedtoolcache" || true
           df -h /
 
+      - name: Set up Go for Xray
+        if: inputs.include_vpn
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Build Xray core for iPhone
+        if: inputs.include_vpn
+        run: |
+          bash Wraithgram/Features/Vless/Core/build-core.sh
+          test -s Wraithgram/Features/Vless/Core/build/ios_arm64/WGXrayCore.framework.zip
+
       - name: Write the configuration
         env:
           API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -90,6 +107,20 @@ jobs:
           WG_BUILD_LOG: ${{ runner.temp }}/wg-build.log
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: build-system/WGBuildResign.sh "$BUILD_NUMBER"
+
+      - name: Verify Xray in the final IPA
+        if: inputs.include_vpn
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('build-output/ipa/Wraithgram-for-resign.ipa') as ipa:
+              found = [item for item in ipa.infolist() if item.filename.startswith('Payload/')
+                       and item.filename.endswith('.app/Frameworks/WGXrayCore.framework/WGXrayCore')
+                       and item.file_size > 0]
+              if not found:
+                  raise SystemExit('Missing WGXrayCore binary in IPA')
+              print('Verified:', found[0].filename, found[0].file_size, 'bytes')
+          PY
 
       - name: Upload the IPA
         uses: actions/upload-artifact@v4
