@@ -29,6 +29,14 @@ workflows:
         script: |
           set -euo pipefail
           xcodebuild -downloadComponent MetalToolchain
+      - name: Prepare compiler tools for Bazel
+        script: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null; then brew install ccache; fi
+          ccache_dir=$(dirname "$(command -v ccache)")
+          bazel_path="/bin:/usr/bin:/usr/local/bin:/usr/sbin:/sbin:$ccache_dir:$(brew --prefix)/bin"
+          env PATH="$bazel_path" /bin/sh -c 'ccache --version && sysctl -n hw.ncpu'
+          printf '\nbuild --action_env=PATH=%s\n' "$bazel_path" >> .bazelrc
       - name: Build Xray core for iPhone
         script: |
           set -euo pipefail
