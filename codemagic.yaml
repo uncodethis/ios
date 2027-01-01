@@ -25,6 +25,10 @@ workflows:
           df -h /
           git submodule sync --recursive
           git submodule update --init --recursive --jobs 8
+      - name: Install Metal Toolchain
+        script: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain
       - name: Build Xray core for iPhone
         script: |
           set -euo pipefail
