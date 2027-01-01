@@ -1,0 +1,68 @@
+# Manual Codemagic build for local re-signing. No publishing or paid machine.
+workflows:
+  wraithgram-vpn-ipa:
+    name: Wraithgram VPN IPA for re-signing
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: '27.2'
+      vars:
+        BUNDLE_ID: 'com.drew.wraithgram'
+        BUILD_NUMBER: '2'
+    scripts:
+      - name: Check Xcode and prepare submodules
+        script: |
+          set -euo pipefail
+          expected=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          actual=$(xcodebuild -version | sed -n 's/^Xcode //p' | head -1)
+          echo "Xcode: $actual (required: $expected)"
+          test "$actual" = "$expected"
+          xcode_app=$(cd "$(xcode-select -p)/../.." && pwd -P)
+          if [ "$xcode_app" != /Applications/Xcode.app ] && { [ -L /Applications/Xcode.app ] || [ ! -e /Applications/Xcode.app ]; }; then
+            sudo ln -sfn "$xcode_app" /Applications/Xcode.app
+          fi
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h /
+          git submodule sync --recursive
+          git submodule update --init --recursive --jobs 8
+      - name: Build Xray core for iPhone
+        script: |
+          set -euo pipefail
+          if ! command -v go >/dev/null; then brew install go; fi
+          if ! go env GOVERSION | awk -F. '{ sub(/^go/,"",$1); exit !($1 > 1 || ($1 == 1 && $2 >= 26)) }'; then
+            export GOTOOLCHAIN=go1.26.0+auto
+          fi
+          go version
+          bash Wraithgram/Features/Vless/Core/build-core.sh
+          test -s Wraithgram/Features/Vless/Core/build/ios_arm64/WGXrayCore.framework.zip
+      - name: Build IPA for local re-signing
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          config = json.load(open('build-system/wraithgram-configuration.example.json'))
+          config.pop('_warning', None)
+          # Uses the public testing credentials from the upstream example.
+          config['bundle_id'] = os.environ['BUNDLE_ID']
+          json.dump(config, open('build-system/wraithgram-configuration.json', 'w'), indent=2)
+          PY
+          mkdir -p build-output
+          export WG_BAZEL_CACHE=''
+          export WG_BUILD_LOG="$PWD/build-output/wg-build.log"
+          bash build-system/WGBuildResign.sh "$BUILD_NUMBER"
+      - name: Verify the VPN framework inside the IPA
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('build-output/ipa/Wraithgram-for-resign.ipa') as ipa:
+              items = [i for i in ipa.infolist() if i.filename.startswith('Payload/')
+                       and i.filename.endswith('.app/Frameworks/WGXrayCore.framework/WGXrayCore')
+                       and i.file_size > 0]
+              if not items:
+                  raise SystemExit('Missing WGXrayCore binary in IPA')
+              print('Verified:', items[0].filename, items[0].file_size, 'bytes')
+          PY
+    artifacts:
+      - build-output/ipa/Wraithgram-for-resign.ipa
+      - build-output/wg-build.log
